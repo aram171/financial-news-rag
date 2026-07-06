@@ -32,5 +32,18 @@ class VectorStore:
     def query(self, query_vector, top_k=5):
         return self._collection.query(query_embeddings=[query_vector], n_results=top_k)
 
+    def get_all(self):
+        """Return all stored items with embeddings, documents, and metadatas."""
+        return self._collection.get(include=["embeddings", "documents", "metadatas"])
+
+    def upsert_raw(self, ids, embeddings, documents, metadatas):
+        """Upsert pre-built items (used for backfill/rescore operations)."""
+        self._collection.upsert(
+            ids=ids,
+            embeddings=embeddings,
+            documents=documents,
+            metadatas=metadatas,
+        )
+
     def count(self):
         return self._collection.count()

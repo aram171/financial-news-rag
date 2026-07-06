@@ -23,6 +23,8 @@ def retrieve(query, top_k=5):
                 "source": metadata.get("source"),
                 "url": metadata.get("url"),
                 "published_at": metadata.get("published_at"),
+                "sentiment_label": metadata.get("sentiment_label"),
+                "sentiment_score": metadata.get("sentiment_score"),
                 "distance": distance,  # lower = more similar
             }
         )

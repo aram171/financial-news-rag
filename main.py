@@ -8,6 +8,7 @@ from pipeline.embedder import embed_texts
 from pipeline.retriever import retrieve
 from pipeline.vector_store import VectorStore
 from generation.rag import generate_answer
+from sentiment.scorer import score_batch
 
 
 def cmd_ingest(args):
@@ -42,6 +43,12 @@ def cmd_embed(args):
         print(f"All {len(chunks)} chunks are already indexed in ChromaDB. Nothing to do.")
         return
 
+    print(f"Scoring sentiment on {len(new_chunks)} chunks (loading finBERT — takes ~30s on first run)...")
+    sentiments = score_batch([c["text"] for c in new_chunks])
+    for chunk, sentiment in zip(new_chunks, sentiments):
+        chunk["metadata"]["sentiment_label"] = sentiment["label"]
+        chunk["metadata"]["sentiment_score"] = sentiment["score"]
+
     try:
         vectors = embed_texts([c["text"] for c in new_chunks])
     except Exception as exc:
@@ -50,7 +57,7 @@ def cmd_embed(args):
 
     store.upsert(new_chunks, vectors)
     print(
-        f"Embedded {len(new_chunks)} new chunks "
+        f"Embedded {len(new_chunks)} new chunks with sentiment "
         f"({len(chunks)} total chunks, {len(existing)} already indexed)."
     )
 
@@ -67,9 +74,39 @@ def cmd_retrieve(args):
         return
 
     for i, chunk in enumerate(results, start=1):
-        print(f"\n[{i}] {chunk['title']} ({chunk['source']}) — distance={chunk['distance']:.4f}")
+        sentiment = chunk.get("sentiment_label")
+        score = chunk.get("sentiment_score")
+        sentiment_str = f" | {sentiment} ({score:.2f})" if sentiment else ""
+        print(f"\n[{i}] {chunk['title']} ({chunk['source']}) — distance={chunk['distance']:.4f}{sentiment_str}")
         print(f"    {chunk['url']}")
         print(f"    {chunk['text'][:300]}")
+
+
+def cmd_rescore(args):
+    """Backfill finBERT sentiment onto chunks that are already in ChromaDB."""
+    store = VectorStore()
+    all_items = store.get_all()
+    ids = all_items.get("ids") or []
+    if not ids:
+        print("ChromaDB is empty — run `python main.py embed` first.")
+        return
+
+    documents = all_items["documents"]
+    embeddings = all_items["embeddings"]
+    metadatas = all_items["metadatas"]
+
+    print(f"Rescoring {len(ids)} chunks (loading finBERT — takes ~30s on first run)...")
+    sentiments = score_batch(documents)
+    for meta, sentiment in zip(metadatas, sentiments):
+        meta["sentiment_label"] = sentiment["label"]
+        meta["sentiment_score"] = sentiment["score"]
+
+    store.upsert_raw(ids, embeddings, documents, metadatas)
+    counts = {}
+    for s in sentiments:
+        counts[s["label"]] = counts.get(s["label"], 0) + 1
+    breakdown = ", ".join(f"{v} {k}" for k, v in counts.items())
+    print(f"Rescored {len(ids)} chunks — {breakdown}.")
 
 
 def cmd_ask(args):
@@ -107,6 +144,11 @@ def main():
         "embed", help="Chunk articles, embed new chunks, and index them into ChromaDB"
     )
     embed_parser.set_defaults(func=cmd_embed)
+
+    rescore_parser = subparsers.add_parser(
+        "rescore", help="Backfill finBERT sentiment scores onto already-embedded chunks"
+    )
+    rescore_parser.set_defaults(func=cmd_rescore)
 
     retrieve_parser = subparsers.add_parser(
         "retrieve", help="Query the vector store and print the top-k matching chunks"
