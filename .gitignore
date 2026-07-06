@@ -8,3 +8,4 @@ venv/
 # Project specific
 .env
 articles.db
+chroma_store/

@@ -3,6 +3,11 @@ import argparse
 import sys
 
 from ingestion.fetch import get_stats, run_ingest
+from pipeline.chunker import chunk_articles
+from pipeline.embedder import embed_texts
+from pipeline.retriever import retrieve
+from pipeline.vector_store import VectorStore
+from generation.rag import generate_answer
 
 
 def cmd_ingest(args):
@@ -24,6 +29,66 @@ def cmd_stats(args):
             print(f"  {source or 'unknown'}: {count}")
 
 
+def cmd_embed(args):
+    chunks = chunk_articles()
+    if not chunks:
+        print("No chunks to embed — run `python main.py ingest` first.")
+        return
+
+    store = VectorStore()
+    existing = store.existing_ids([c["id"] for c in chunks])
+    new_chunks = [c for c in chunks if c["id"] not in existing]
+    if not new_chunks:
+        print(f"All {len(chunks)} chunks are already indexed in ChromaDB. Nothing to do.")
+        return
+
+    try:
+        vectors = embed_texts([c["text"] for c in new_chunks])
+    except Exception as exc:
+        print(f"Embedding failed: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    store.upsert(new_chunks, vectors)
+    print(
+        f"Embedded {len(new_chunks)} new chunks "
+        f"({len(chunks)} total chunks, {len(existing)} already indexed)."
+    )
+
+
+def cmd_retrieve(args):
+    try:
+        results = retrieve(args.query, top_k=args.top_k)
+    except Exception as exc:
+        print(f"Retrieve failed: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    if not results:
+        print("No results — have you run `python main.py embed` yet?")
+        return
+
+    for i, chunk in enumerate(results, start=1):
+        print(f"\n[{i}] {chunk['title']} ({chunk['source']}) — distance={chunk['distance']:.4f}")
+        print(f"    {chunk['url']}")
+        print(f"    {chunk['text'][:300]}")
+
+
+def cmd_ask(args):
+    try:
+        answer, sources = generate_answer(args.query, k=args.top_k)
+    except Exception as exc:
+        print(f"Generation failed: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"\n{answer}\n")
+    if sources:
+        print("Sources:")
+        for s in sources:
+            date_str = f" ({s['published_at']})" if s["published_at"] else ""
+            print(f"  [{s['index']}] {s['title'] or 'No title'} — {s['source'] or 'Unknown'}{date_str}")
+            if s["url"]:
+                print(f"       {s['url']}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Financial News RAG CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -37,6 +102,23 @@ def main():
 
     stats_parser = subparsers.add_parser("stats", help="Show SQLite ingestion stats")
     stats_parser.set_defaults(func=cmd_stats)
+
+    embed_parser = subparsers.add_parser(
+        "embed", help="Chunk articles, embed new chunks, and index them into ChromaDB"
+    )
+    embed_parser.set_defaults(func=cmd_embed)
+
+    retrieve_parser = subparsers.add_parser(
+        "retrieve", help="Query the vector store and print the top-k matching chunks"
+    )
+    retrieve_parser.add_argument("query", help="Natural language query")
+    retrieve_parser.add_argument("--top-k", type=int, default=5, help="Number of chunks to return")
+    retrieve_parser.set_defaults(func=cmd_retrieve)
+
+    ask_parser = subparsers.add_parser("ask", help="Ask a question and get a cited RAG answer")
+    ask_parser.add_argument("query", help="Natural language question")
+    ask_parser.add_argument("--top-k", type=int, default=5, help="Number of chunks to retrieve")
+    ask_parser.set_defaults(func=cmd_ask)
 
     args = parser.parse_args()
     args.func(args)

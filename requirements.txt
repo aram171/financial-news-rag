@@ -1,2 +1,4 @@
 requests==2.34.2
 python-dotenv==1.2.2
+openai==2.43.0
+chromadb==1.5.9
